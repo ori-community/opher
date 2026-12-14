@@ -1,8 +1,8 @@
 use cached::{Cached, LruTtlCache};
 use chrono::TimeDelta;
 use serenity::all::{
-    ActivityData, Context, CreateMessage, EditMember, EventHandler, Guild, GuildId, Message, Ready,
-    Timestamp, User, UserId,
+    ActivityData, Context, CreateMessage, EditMember, EventHandler, Guild, GuildId, Message,
+    MessageUpdateEvent, Ready, Timestamp, User, UserId,
 };
 use serenity::async_trait;
 use sha2::{Digest, Sha256};
@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, MutexGuard};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 type MessageHash = [u8; 32];
 
@@ -123,11 +123,13 @@ impl MessageHandler {
                 .edit_member(
                     ctx,
                     user_id,
-                    EditMember::new().disable_communication_until_datetime(Timestamp::from(
-                        Timestamp::now()
-                            .checked_add_signed(AUTOBAN_DURATION)
-                            .expect("Failed to get timestamp in 2 days"),
-                    )),
+                    EditMember::new()
+                        .disable_communication_until_datetime(Timestamp::from(
+                            Timestamp::now()
+                                .checked_add_signed(AUTOBAN_DURATION)
+                                .expect("Failed to get timestamp in 2 days"),
+                        ))
+                        .audit_log_reason("Classified as spam by Opher"),
                 )
                 .await
             {
@@ -248,6 +250,19 @@ impl EventHandler for MessageHandler {
         Self::delete_all_messages(&ctx, burst).await;
 
         ctx.set_activity(None);
+    }
+
+    async fn message_update(
+        &self,
+        ctx: Context,
+        _old_if_available: Option<Message>,
+        _new: Option<Message>,
+        event: MessageUpdateEvent,
+    ) {
+        if let Ok(mut message) = ctx.http.get_message(event.channel_id, event.id).await {
+            message.guild_id = event.guild_id;
+            self.message(ctx, message).await
+        }
     }
 
     async fn ready(&self, _ctx: Context, ready: Ready) {
