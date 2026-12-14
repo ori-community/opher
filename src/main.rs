@@ -4,8 +4,9 @@ use crate::message_handler::MessageHandler;
 use clap::{Parser, Subcommand};
 use serenity::Client;
 use serenity::all::{EditMember, GatewayIntents, GuildId, GuildPagination, Timestamp, UserId};
+use serenity::cache::Settings;
 use std::env;
-use tracing::error;
+use tracing::{error, info, warn};
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
@@ -63,16 +64,23 @@ async fn main() {
             };
 
             for guild in &guilds {
-                client
+                match client
                     .http
                     .edit_member(
                         guild.id,
                         user_id.clone(),
                         &edit,
-                        Some("Manually timed out by Opher on command"),
+                        Some("Manually timed out/unrestricted by Opher on command"),
                     )
                     .await
-                    .expect("Failed to timeout member");
+                {
+                    Ok(_) => {
+                        info!("{}: Removed communication restriction", guild.name)
+                    }
+                    Err(err) => {
+                        warn!("{}: Failed to update member: {}", guild.name, err)
+                    }
+                }
             }
 
             if let Some(last) = guilds.into_iter().rev().next() {
@@ -82,7 +90,12 @@ async fn main() {
             }
         }
     } else {
+        let mut cache_settings = Settings::default();
+        cache_settings.max_messages = 2000;
+        cache_settings.time_to_live = message_handler::AUTOBAN_BURST_DURATION;
+
         let mut client = Client::builder(&token, intents)
+            .cache_settings(cache_settings)
             .event_handler(MessageHandler::new())
             .await
             .expect("Error creating client");

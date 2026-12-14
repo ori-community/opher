@@ -42,6 +42,8 @@ const AUTOBAN_MIN_MESSAGE_LENGTH: usize = 16;
 const AUTOBAN_SPAM_MESSAGE_THRESHOLD: usize = 3;
 /// How long users should be timed out in case of spam
 pub const AUTOBAN_DURATION: TimeDelta = TimeDelta::days(2);
+/// Time within a burst must happen for spam detection to trigger
+pub const AUTOBAN_BURST_DURATION: Duration = Duration::from_mins(3);
 
 impl MessageHandler {
     pub fn new() -> Self {
@@ -50,7 +52,7 @@ impl MessageHandler {
             bursts: Arc::new(RwLock::new(
                 LruTtlCache::builder()
                     .max_size(1024)
-                    .ttl(Duration::from_mins(3))
+                    .ttl(AUTOBAN_BURST_DURATION)
                     .refresh_on_hit(true)
                     .build()
                     .unwrap(),
@@ -255,14 +257,35 @@ impl EventHandler for MessageHandler {
     async fn message_update(
         &self,
         ctx: Context,
-        _old_if_available: Option<Message>,
-        _new: Option<Message>,
+        old_if_available: Option<Message>,
+        new: Option<Message>,
         event: MessageUpdateEvent,
     ) {
-        if let Ok(mut message) = ctx.http.get_message(event.channel_id, event.id).await {
-            message.guild_id = event.guild_id;
-            self.message(ctx, message).await
+        // Attachment changes (e.g. Discord adding link previews) is also a message update.
+        // If we still have the previous message and the edited_timestamp didn't change, this
+        // message update is ignored.
+        if let Some(old) = old_if_available {
+            if old.edited_timestamp == event.edited_timestamp {
+                return
+            }
         }
+
+        let mut message = match new {
+            Some(new) => new,
+            None => match ctx.http.get_message(event.channel_id, event.id).await {
+                Ok(message) => message,
+                Err(err) => {
+                    error!("Failed to fetch updated message: {err}");
+                    return;
+                }
+            }
+        };
+
+        // Make sure guild_id is set. It is only set if the message was
+        // retrieved through the Discord Gateway
+        message.guild_id = event.guild_id;
+
+        self.message(ctx, message).await
     }
 
     async fn ready(&self, _ctx: Context, ready: Ready) {
