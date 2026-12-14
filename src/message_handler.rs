@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::{RwLock, RwLockWriteGuard};
 use tracing::{error, info, warn};
 
 type MessageHash = [u8; 32];
@@ -32,8 +32,8 @@ struct GuildInfo {
 }
 
 pub struct MessageHandler {
-    guild_ids: Arc<Mutex<HashMap<GuildId, GuildInfo>>>,
-    bursts: Arc<Mutex<LruTtlCache<MessageHash, Arc<Mutex<MessageBurst>>>>>,
+    guild_ids: Arc<RwLock<HashMap<GuildId, GuildInfo>>>,
+    bursts: Arc<RwLock<LruTtlCache<MessageHash, Arc<RwLock<MessageBurst>>>>>,
 }
 
 /// Minimum message length to consider running through the spam detection heuristic
@@ -46,8 +46,8 @@ pub const AUTOBAN_DURATION: TimeDelta = TimeDelta::days(2);
 impl MessageHandler {
     pub fn new() -> Self {
         MessageHandler {
-            guild_ids: Arc::new(Mutex::new(HashMap::new())),
-            bursts: Arc::new(Mutex::new(
+            guild_ids: Arc::new(RwLock::new(HashMap::new())),
+            bursts: Arc::new(RwLock::new(
                 LruTtlCache::builder()
                     .max_size(1024)
                     .ttl(Duration::from_mins(3))
@@ -60,7 +60,7 @@ impl MessageHandler {
 
     /// Report a message to the cache. Returns a `MessageBurst` in case this message triggered a
     /// spam alert.
-    async fn report_message(&self, message: &Message) -> Option<Arc<Mutex<MessageBurst>>> {
+    async fn report_message(&self, message: &Message) -> Option<Arc<RwLock<MessageBurst>>> {
         // Compute message hash
         let mut hasher = Sha256::new();
         hasher.update(message.author.id.get().to_le_bytes());
@@ -71,15 +71,15 @@ impl MessageHandler {
         }
         let message_hash: MessageHash = hasher.finalize().as_array::<32>().unwrap().clone();
 
-        let mut cache = self.bursts.lock().await;
+        let mut cache = self.bursts.write().await;
         let cache_entry_arc = cache.cache_get_or_set_with(message_hash, || {
-            Arc::new(Mutex::new(MessageBurst {
+            Arc::new(RwLock::new(MessageBurst {
                 author: message.author.clone(),
                 messages: vec![],
                 is_spam: false,
             }))
         });
-        let mut cache_entry = cache_entry_arc.lock().await;
+        let mut cache_entry = cache_entry_arc.write().await;
 
         cache_entry.messages.push(message.clone());
 
@@ -91,7 +91,7 @@ impl MessageHandler {
     }
 
     async fn timeout_member_in_all_guilds(&self, ctx: &Context, user_id: &UserId) {
-        for (guild_id, guild_info) in self.guild_ids.lock().await.iter() {
+        for (guild_id, guild_info) in self.guild_ids.read().await.iter() {
             info!(
                 "Timing out member {} in guild {} ({})",
                 user_id, guild_id, guild_info.name
@@ -141,7 +141,7 @@ impl MessageHandler {
         }
     }
 
-    async fn delete_all_messages(ctx: &Context, mut burst: MutexGuard<'_, MessageBurst>) {
+    async fn delete_all_messages(ctx: &Context, mut burst: RwLockWriteGuard<'_, MessageBurst>) {
         for message in &burst.messages {
             if let Err(error) = message.delete(ctx).await {
                 error!("Failed to delete message: {}", error);
@@ -156,7 +156,7 @@ impl MessageHandler {
 impl EventHandler for MessageHandler {
     async fn guild_create(&self, _ctx: Context, guild: Guild, _is_new: Option<bool>) {
         info!("Discovered Guild {} ({})", guild.name, guild.id);
-        self.guild_ids.lock().await.insert(
+        self.guild_ids.write().await.insert(
             guild.id,
             GuildInfo {
                 name: guild.name.clone(),
@@ -192,7 +192,7 @@ impl EventHandler for MessageHandler {
             // No messages need to be deleted
             return;
         };
-        let mut burst = burst_arc.lock().await;
+        let mut burst = burst_arc.write().await;
 
         ctx.set_activity(Some(ActivityData::custom("Deleting spam messages…")));
 
