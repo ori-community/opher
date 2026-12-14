@@ -41,7 +41,7 @@ const AUTOBAN_MIN_MESSAGE_LENGTH: usize = 16;
 /// How many consecutive messages need to be sent to consider them spam
 const AUTOBAN_SPAM_MESSAGE_THRESHOLD: usize = 3;
 /// How long users should be timed out in case of spam
-const AUTOBAN_DURATION: TimeDelta = TimeDelta::days(2);
+pub const AUTOBAN_DURATION: TimeDelta = TimeDelta::days(2);
 
 impl MessageHandler {
     pub fn new() -> Self {
