@@ -60,9 +60,13 @@ impl MessageHandler {
         }
     }
 
-    /// Report a message to the cache. Returns a `MessageBurst` in case this message triggered a
-    /// spam alert.
-    async fn report_message(&self, message: &Message) -> Option<Arc<RwLock<MessageBurst>>> {
+    /// Runs a message through the spam detection heuristic. Returns a `MessageBurst` in case
+    /// this message triggered a spam alert.
+    async fn filter_message(
+        &self,
+        message: &Message,
+        force_flag_as_spam: bool,
+    ) -> Option<Arc<RwLock<MessageBurst>>> {
         // Compute message hash
         let mut hasher = Sha256::new();
         hasher.update(message.author.id.get().to_le_bytes());
@@ -84,6 +88,10 @@ impl MessageHandler {
         let mut cache_entry = cache_entry_arc.write().await;
 
         cache_entry.messages.push(message.clone());
+
+        if force_flag_as_spam {
+            cache_entry.is_spam = true;
+        }
 
         if cache_entry.is_spam || cache_entry.messages.len() >= AUTOBAN_SPAM_MESSAGE_THRESHOLD {
             Some(cache_entry_arc.clone())
@@ -152,21 +160,8 @@ impl MessageHandler {
 
         burst.messages.clear();
     }
-}
 
-#[async_trait]
-impl EventHandler for MessageHandler {
-    async fn guild_create(&self, _ctx: Context, guild: Guild, _is_new: Option<bool>) {
-        info!("Discovered Guild {} ({})", guild.name, guild.id);
-        self.guild_ids.write().await.insert(
-            guild.id,
-            GuildInfo {
-                name: guild.name.clone(),
-            },
-        );
-    }
-
-    async fn message(&self, ctx: Context, message: Message) {
+    async fn report_message(&self, ctx: Context, message: Message, force_flag_as_spam: bool) {
         // Ignore other bots, even ourselves. We only serve humans here!
         // (at least ones that pretend to be humans...)
         if message.author.bot {
@@ -190,7 +185,7 @@ impl EventHandler for MessageHandler {
             return;
         };
 
-        let Some(burst_arc) = self.report_message(&message).await else {
+        let Some(burst_arc) = self.filter_message(&message, force_flag_as_spam).await else {
             // No messages need to be deleted
             return;
         };
@@ -253,6 +248,23 @@ impl EventHandler for MessageHandler {
 
         ctx.set_activity(None);
     }
+}
+
+#[async_trait]
+impl EventHandler for MessageHandler {
+    async fn guild_create(&self, _ctx: Context, guild: Guild, _is_new: Option<bool>) {
+        info!("Discovered Guild {} ({})", guild.name, guild.id);
+        self.guild_ids.write().await.insert(
+            guild.id,
+            GuildInfo {
+                name: guild.name.clone(),
+            },
+        );
+    }
+
+    async fn message(&self, ctx: Context, message: Message) {
+        self.report_message(ctx, message, false).await;
+    }
 
     async fn message_update(
         &self,
@@ -282,14 +294,19 @@ impl EventHandler for MessageHandler {
                     error!("Failed to fetch updated message: {err}");
                     return;
                 }
-            }
+            },
         };
+
+        // Users cannot add attachments to existing messages in the Discord client,
+        // but this is not enforced on the API level. So whenever this happens it's likely
+        // a bot.
+        let force_flag_as_spam = old.attachments.len() < message.attachments.len();
 
         // Make sure guild_id is set. It is only set if the message was
         // retrieved through the Discord Gateway
         message.guild_id = event.guild_id;
 
-        self.message(ctx, message).await
+        self.report_message(ctx, message, force_flag_as_spam).await
     }
 
     async fn ready(&self, _ctx: Context, ready: Ready) {
