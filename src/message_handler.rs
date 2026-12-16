@@ -262,12 +262,16 @@ impl EventHandler for MessageHandler {
         event: MessageUpdateEvent,
     ) {
         // Attachment changes (e.g. Discord adding link previews) is also a message update.
-        // If we still have the previous message and the edited_timestamp didn't change, this
+        // If we don't have the old message, we can't be sure what caused this update, so we
+        // discard the update.
+        let Some(old) = old_if_available else {
+            return;
+        };
+
+        // If we still have the old message and the content didn't change, this
         // message update is ignored.
-        if let Some(old) = old_if_available {
-            if old.edited_timestamp == event.edited_timestamp {
-                return
-            }
+        if Some(old.content) == event.content {
+            return;
         }
 
         let mut message = match new {
